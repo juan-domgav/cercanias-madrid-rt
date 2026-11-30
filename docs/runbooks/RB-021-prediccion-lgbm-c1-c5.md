@@ -34,7 +34,10 @@ bot salen de la misma `departure_status` (RB-008).
   - Antelación máxima por línea (minutos hasta la salida del viaje en su
     origen), fijada por el holdout: la mayor a la que la línea pasa el listón
     (>= 30 % menos MAE que «en hora» y >= 60 % a ±2 min). Artefacto actual:
-    **C1 30 min, C5 60 min**.
+    **2026-11-29-8f5b9546** (C1 120 min, C5 60 min), subido el 30 nov 2026
+    a las 12:47 Madrid; caduca hacia el 21 dic (21 días desde su
+    `created_at`). Respaldo del anterior (2026-11-22-d4f80c99):
+    `prediccion/modelos/backup-modelo.json.pre-2026-11-30`.
 - `cloud_tick` (sólo con la lista no vacía y snapshot fresco):
   - Lee **`prediccion/modelo.json`** del bucket **privado** (≈1,7 MB gzip;
     ~0,2 s en cargarlo y validarlo; el tick tarda ~0,6 s más con C1 y C5).
@@ -60,7 +63,10 @@ mkdir -p /tmp/historico && gcloud storage cp \
   'gs://cercanias-madrid-rt-privado/historico/2026-*.parquet' /tmp/historico/
 # 2. Entrenar: holdout de la última semana (fija la antelación de cada línea),
 #    paridad de árboles, desfase de rasgos y modelo final con todos los días.
-uv run --with lightgbm --with pandas --with pyarrow python scripts/entrenar_prediccion.py \
+#    PYTHONPATH: `uv run --with` no instala el paquete local; hace falta para
+#    importar cercanias_domain.
+PYTHONPATH=packages/domain/src uv run --with lightgbm --with pandas --with pyarrow \
+  python scripts/entrenar_prediccion.py \
   --historico /tmp/historico --desde 2026-09-08 --hasta <ayer> \
   --prueba-desde <ayer-8> --out /tmp/prediccion
 ```
@@ -127,13 +133,21 @@ gcloud logging read 'resource.labels.job_name="cercanias-ingesta" AND jsonPayloa
 2. **Volver a un artefacto anterior**: copiar
    `prediccion/modelos/modelo-<versión anterior>.json.gz` sobre
    `prediccion/modelo.json` (ojo: caduca a los 21 días de su `created_at`).
+   Respaldo anterior al de 2026-11-29-8f5b9546:
+   ```bash
+   gcloud storage cp \
+     gs://cercanias-madrid-rt-privado/prediccion/modelos/backup-modelo.json.pre-2026-11-30 \
+     gs://cercanias-madrid-rt-privado/prediccion/modelo.json \
+     --content-type=application/json
+   ```
 3. **Quitar el código**: revertir el merge y redesplegar la imagen anterior
    (DESPLIEGUE.md). `prediccion/observaciones.json` se puede dejar: nadie lo
    lee con la lista vacía.
 
 ## Decisiones abiertas
-- El listón con antelación: C1 pasa a 30 min (30,7 % menos MAE) pero no a 60
-  (29,3 %); por eso C1 casi sólo sale con el tren aún en cabecera.
+- El listón con antelación: el artefacto del 29 nov pasa C1 hasta 120 min
+  y C5 hasta 60 min. (El del 22 nov sólo pasaba C1 a 30 min: 30,7 % menos
+  MAE, y no a 60: 29,3 %.)
 - C5 se entrena con antelaciones mezcladas (0–120 min); C1 como el backtest
   (sólo en `t0`), porque mezclar lo empeoraba.
 - Días excluidos compartidos con PR #14 (mismo fichero).
