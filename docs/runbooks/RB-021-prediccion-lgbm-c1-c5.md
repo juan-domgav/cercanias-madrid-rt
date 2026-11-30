@@ -60,7 +60,10 @@ mkdir -p /tmp/historico && gcloud storage cp \
   'gs://cercanias-madrid-rt-privado/historico/2026-*.parquet' /tmp/historico/
 # 2. Entrenar: holdout de la última semana (fija la antelación de cada línea),
 #    paridad de árboles, desfase de rasgos y modelo final con todos los días.
-uv run --with lightgbm --with pandas --with pyarrow python scripts/entrenar_prediccion.py \
+#    PYTHONPATH: `uv run --with` no instala el paquete local; hace falta para
+#    importar cercanias_domain.
+PYTHONPATH=packages/domain/src uv run --with lightgbm --with pandas --with pyarrow \
+  python scripts/entrenar_prediccion.py \
   --historico /tmp/historico --desde 2026-09-08 --hasta <ayer> \
   --prueba-desde <ayer-8> --out /tmp/prediccion
 ```
