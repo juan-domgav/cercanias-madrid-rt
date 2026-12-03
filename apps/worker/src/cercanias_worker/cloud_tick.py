@@ -76,7 +76,7 @@ from cercanias_storage.publishers import (
 )
 from cercanias_storage.secrets import read_secret
 from cercanias_worker.config import WorkerConfig
-from cercanias_worker.mvp import SnapshotStore, run_cycle
+from cercanias_worker.mvp import CycleResult, SnapshotStore, run_cycle
 
 SNAPSHOT_KEY = os.environ.get("SNAPSHOT_KEY", "snapshot.json")
 ALERT_STATE_KEY = os.environ.get("ALERT_STATE_KEY", "alert-state.json")
@@ -334,6 +334,28 @@ def _snapshot_age_seconds(snapshot: dict[str, Any]) -> float | None:
         return (datetime.now(tz=UTC) - datetime.fromisoformat(marca)).total_seconds()
     except ValueError:
         return None
+
+
+def _marcar_fallo_de_descarga(salida: dict[str, Any], error: str) -> dict[str, Any]:
+    """Etiqueta de forma honesta un snapshot servido desde el ultimo bueno (RB-002).
+
+    ``degraded`` NO lo decide esta funcion: ya viene de ``_snapshot_a_publicar``
+    con el mismo umbral ``STALE_WARNING_SECONDS`` que cualquier otro snapshot
+    conservado. Aqui solo se anade el motivo real y la edad de los datos, y se
+    devuelve lo que ``boards.json`` debe mostrar en ``health``.
+    """
+    edad = _snapshot_age_seconds(salida)
+    edad_s = None if edad is None else int(edad)
+    salida["feed_fetch_error"] = error[:300]
+    if salida.get("degraded"):
+        salida["reason"] = (
+            "fallo al descargar vehicle_positions de Renfe; ultimo bueno de hace "
+            f"{(edad_s or 0) // 60} min"
+        )
+    _log("ERROR", "snapshot servido desde el ultimo bueno por fallo de descarga",
+         alert="vehicle_positions_stale", age_seconds=edad_s,
+         degraded=bool(salida.get("degraded")), stale_warning_seconds=STALE_WARNING_SECONDS)
+    return {"vehicle_positions_fetch_failed": True, "vehicle_positions_age_seconds": edad_s}
 
 
 def _read_previous_snapshot(publisher: Any) -> dict[str, Any] | None:
@@ -1103,6 +1125,41 @@ def _publish_boards(  # noqa: PLR0913 - estado (RB-021) va con nombre
                   f"(servicio {boards['service']})")
 
 
+def _run_passes(
+    config: WorkerConfig,
+    store: _MemoryStore,
+    state: InMemoryCurrentStateRepository,
+    estado: Any,
+) -> tuple[CycleResult | None, int]:
+    """Las pasadas de la invocacion; devuelve la ultima y cuantas se archivaron."""
+    ultimo = None
+    archivadas = 0
+    for i in range(1, PASSES_PER_INVOCATION + 1):
+        ultimo = run_cycle(config, store, state)
+        print(
+            f"pasada {i}/{PASSES_PER_INVOCATION}: trenes={ultimo.madrid_vehicles} "
+            f"retrasos={ultimo.madrid_delays} rumbos={ultimo.with_bearing} "
+            f"salud={ultimo.health.worst} incidencias={len(ultimo.incidents)}"
+        )
+        if ultimo.vp_fetch_error:
+            _log("ERROR", "no se pudo descargar vehicle_positions; se conserva el ultimo bueno",
+                 alert="vehicle_positions_fetch_failed", pasada=i,
+                 pasadas=PASSES_PER_INVOCATION, error=ultimo.vp_fetch_error)
+        # Una pasada sin descarga no observo nada: ``store.latest`` es el ultimo
+        # bueno repetido, y archivarlo con la hora de ahora inventaria una
+        # observacion en ``archivo/`` (datos de entrenamiento y backtests).
+        if store.latest and not ultimo.vp_fetch_error:
+            _archive_pass(
+                estado, store.latest, datetime.now(tz=MADRID_TZ),
+                cancelled=ultimo.cancelled_trips if ultimo.trip_updates_ok else None,
+                skipped=ultimo.skipped_stops if ultimo.trip_updates_ok else None,
+            )
+            archivadas += 1
+        if i < PASSES_PER_INVOCATION:
+            time.sleep(SECONDS_BETWEEN_PASSES)
+    return ultimo, archivadas
+
+
 def main() -> int:
     config = WorkerConfig()
     publisher = publisher_from_env()
@@ -1120,30 +1177,23 @@ def main() -> int:
               f"({len(previo.get('vehicles', []))} trenes)")
     store = _MemoryStore(previous_good=previo)
 
-    ultimo = None
-    archivadas = 0
-    for i in range(1, PASSES_PER_INVOCATION + 1):
-        ultimo = run_cycle(config, store, state)
-        print(
-            f"pasada {i}/{PASSES_PER_INVOCATION}: trenes={ultimo.madrid_vehicles} "
-            f"retrasos={ultimo.madrid_delays} rumbos={ultimo.with_bearing} "
-            f"salud={ultimo.health.worst} incidencias={len(ultimo.incidents)}"
-        )
-        if store.latest:
-            _archive_pass(
-                estado, store.latest, datetime.now(tz=MADRID_TZ),
-                cancelled=ultimo.cancelled_trips if ultimo.trip_updates_ok else None,
-                skipped=ultimo.skipped_stops if ultimo.trip_updates_ok else None,
-            )
-            archivadas += 1
-        if i < PASSES_PER_INVOCATION:
-            time.sleep(SECONDS_BETWEEN_PASSES)
+    ultimo, archivadas = _run_passes(config, store, state, estado)
 
     if ultimo is None or store.latest is None:
         print("ninguna pasada produjo snapshot", file=sys.stderr)
         return EXIT_NO_DATA
 
+    fetch_error = ultimo.vp_fetch_error
+    if fetch_error and not store.latest.get("vehicles"):
+        # La ultima pasada no descargo y no hay NINGUN ultimo bueno que conservar
+        # (arranque en frio o snapshot previo vacio). No se publica un snapshot
+        # inventado encima de nada: el job falla de forma visible y reintenta.
+        _log("ERROR", "vehicle_positions no descargado y sin ultimo bueno que conservar",
+             alert="vehicle_positions_no_last_good", error=fetch_error)
+        return EXIT_NO_DATA
+
     salida = _snapshot_a_publicar(store.latest, previo)
+    salud_posiciones = _marcar_fallo_de_descarga(salida, fetch_error) if fetch_error else {}
 
     ref = _safe_publish(
         publisher,
@@ -1155,7 +1205,10 @@ def main() -> int:
     if ref:
         print(f"snapshot publicado en {ref} ({len(salida.get('vehicles', []))} trenes)")
 
-    salud_avisos = _archive_alerts(estado, datetime.now(tz=MADRID_TZ), fetch=fetch_alerts_payload)
+    salud_avisos = {
+        **_archive_alerts(estado, datetime.now(tz=MADRID_TZ), fetch=fetch_alerts_payload),
+        **salud_posiciones,
+    }
     _publish_boards(
         publisher, salida, ultimo.cancelled_trips, ultimo.skipped_stops, extra_health=salud_avisos,
         estado=estado,

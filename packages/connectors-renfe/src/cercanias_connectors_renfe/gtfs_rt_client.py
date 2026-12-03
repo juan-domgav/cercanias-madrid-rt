@@ -27,6 +27,11 @@ from cercanias_domain.ports import CurrentStateRepository, StaticScheduleIndex
 
 DEFAULT_VEHICLE_POSITIONS_URL = "https://gtfsrt.renfe.com/vehicle_positions.json"
 DEFAULT_TIMEOUT_SECONDS = 15.0
+#: Un solo reintento tras un timeout (RB-002, 01/12/2026: Renfe tardo mas de 15 s
+#: en ~14 ejecuciones en 12 h). Peor caso por pasada: 15 + 1 + 15 = 31 s, que
+#: con 3 pasadas deja la invocacion muy por debajo de ``--task-timeout``.
+DEFAULT_TIMEOUT_RETRIES = 1
+DEFAULT_TIMEOUT_BACKOFF_SECONDS = 1.0
 
 
 class GtfsRtFetchError(RuntimeError):
@@ -38,16 +43,30 @@ def fetch_vehicle_positions_payload(
     *,
     client: httpx.Client | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    timeout_retries: int = DEFAULT_TIMEOUT_RETRIES,
+    timeout_backoff_seconds: float = DEFAULT_TIMEOUT_BACKOFF_SECONDS,
 ) -> dict[str, Any]:
-    """Descarga y parsea como JSON el feed de posiciones de vehículos."""
+    """Descarga y parsea como JSON el feed de posiciones de vehículos.
+
+    Cualquier fallo de descarga (timeout tras ``timeout_retries`` reintentos,
+    HTTP, red, cuerpo que no es JSON) sale como ``GtfsRtFetchError``: el llamante
+    decide si conserva el último bueno; no debe recibir un payload inventado.
+    """
     owns_client = client is None
     http_client = client or httpx.Client(timeout=timeout_seconds)
     try:
-        response = get_with_retries(http_client, url)
+        response = get_with_retries(
+            http_client,
+            url,
+            timeout_retries=timeout_retries,
+            backoff_seconds=timeout_backoff_seconds,
+        )
         payload: dict[str, Any] = response.json()
         return payload
     except httpx.HTTPError as exc:
         raise GtfsRtFetchError(f"Fallo al descargar {url}: {exc}") from exc
+    except ValueError as exc:  # JSON invalido: mismo camino que un origen caido
+        raise GtfsRtFetchError(f"{url} no devolvio JSON valido: {exc}") from exc
     finally:
         if owns_client:
             http_client.close()

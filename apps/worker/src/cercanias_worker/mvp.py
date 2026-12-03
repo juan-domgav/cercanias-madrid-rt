@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 from cercanias_connectors_renfe.gtfs_rt_client import (
     GtfsRtFetchError,
+    NormalizedFeedResult,
     fetch_vehicle_positions_payload,
     normalize_feed_payload,
 )
@@ -130,6 +131,11 @@ class CycleResult:
     #: ``cancelled_trips``/``skipped_stops`` vienen vacios por defecto, no porque
     #: no haya supresiones, y el archivo no debe registrarlos como "cero" (RB-014).
     trip_updates_ok: bool = True
+    #: Mensaje del ``GtfsRtFetchError`` si ``vehicle_positions`` no se pudo
+    #: descargar en esta pasada (timeout, HTTP, red). ``None`` = descarga correcta.
+    #: Esa pasada NO tiene posiciones: no es "cero trenes", es "no se sabe", y
+    #: quien archive o publique debe distinguirlo (RB-002).
+    vp_fetch_error: str | None = None
 
 
 def run_cycle(
@@ -142,21 +148,36 @@ def run_cycle(
     now = datetime.now(tz=UTC)
     local_time = now.astimezone(MADRID_TZ).time()
 
+    vp_fetch_error: str | None = None
     try:
         vp_payload = fetch_vehicle_positions_payload(config.renfe_vehicle_positions_url)
     except GtfsRtFetchError as exc:
         print(f"  ERROR posiciones: {exc}", file=sys.stderr)
-        vp_payload = {"entity": []}
+        vp_fetch_error = str(exc)
 
-    # El repositorio de estado persiste ENTRE pasadas: es lo que permite calcular
-    # rumbo (C-4). En la primera pasada sera None para todos, por definicion.
-    result = normalize_feed_payload(
-        vp_payload,
-        nucleo_filter=nucleo_filter,
-        static_index=None,
-        state_repository=state,
-        min_displacement_meters=config.bearing_min_displacement_meters,
-    )
+    if vp_fetch_error is None:
+        # El repositorio de estado persiste ENTRE pasadas: es lo que permite
+        # calcular rumbo (C-4). En la primera pasada sera None, por definicion.
+        result = normalize_feed_payload(
+            vp_payload,
+            nucleo_filter=nucleo_filter,
+            static_index=None,
+            state_repository=state,
+            min_displacement_meters=config.bearing_min_displacement_meters,
+        )
+    else:
+        # No se fabrica un payload ``{"entity": []}``: no tiene cabecera y el
+        # parser lo rechaza (RB-002, 01/12/2026: el job moria con ValueError y
+        # nunca llegaba a la logica de ultimo bueno). Pasada sin posiciones y
+        # sin trenes: ``is_good=False`` mas abajo conserva el ultimo bueno.
+        result = NormalizedFeedResult(
+            header_timestamp_raw="",
+            observations=[],
+            skipped_raw=[],
+            unparseable_trip_ids=[],
+            total_entities_in_payload=0,
+            madrid_entities_after_filter=0,
+        )
 
     trip_updates_ok = True
     try:
@@ -249,6 +270,7 @@ def run_cycle(
         published=published,
         note=note,
         trip_updates_ok=trip_updates_ok,
+        vp_fetch_error=vp_fetch_error,
     )
 
 
