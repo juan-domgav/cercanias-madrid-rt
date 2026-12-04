@@ -146,10 +146,12 @@ falla nada.
 
 Cada invocación hace 3 pasadas con ~20 s entre ellas. Los GET a Renfe usan
 timeout 15 s (posiciones) y 30 s (trip updates). Hay hasta 2 reintentos ante
-5xx y errores de conexión, **pero no ante timeout**: reintentar un timeout
-multiplicaría el coste por pasada y podría superar 300 s (3×(15+30) + sleeps).
-Mantener `--task-timeout` de `cercanias-ingesta` en **≥ 300 s** (600 s da
-margen).
+5xx y errores de conexión. Ante timeout, **posiciones reintenta una sola vez**
+(1 s de espera; `DEFAULT_TIMEOUT_RETRIES` en `gtfs_rt_client.py`) y trip updates
+no reintenta. Peor caso por invocación: 3×((15+1+15)+30) + 2×20 s ≈ 223 s, por
+debajo de 300 s. Si posiciones sigue sin responder, la pasada no tiene datos y se
+conserva el último bueno (ADR-011, RB-002); no cae el job. Mantener
+`--task-timeout` de `cercanias-ingesta` en **≥ 300 s** (600 s da margen).
 
 ### Señales de fallo
 

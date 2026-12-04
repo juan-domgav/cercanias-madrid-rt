@@ -6,7 +6,7 @@ verificación y rollback. Los jobs viven en el proyecto `cercanias-en-hora`.
 | Sintoma | Runbook |
 |---|---|
 | `boards.json` con 0 estaciones/salidas y `snapshot.json` sano | [RB-001](RB-001-empty-boards-missing-horarios.md) |
-| Snapshot viejo (>5 min) o `degraded: true` | [RB-002](RB-002-stale-snapshot.md) |
+| Snapshot viejo (>5 min) o `degraded: true`; ejecuciones de ingesta fallidas por parejas con `The read operation timed out` + `header.timestamp ausente` | [RB-002](RB-002-stale-snapshot.md) |
 | Job nocturno `cercanias-horarios` fallido o <25 días | [RB-003](RB-003-nightly-horarios-failed.md) |
 | `health.schedule_days_left` bajo en falso al cruzar 1099→1001 | [RB-004](RB-004-wraparound-days-left.md) |
 | El bot de ops de Telegram no responde o responde en bucle | [RB-005](RB-005-telegram-ops-bot.md) |
