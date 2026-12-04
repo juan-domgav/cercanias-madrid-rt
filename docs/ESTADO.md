@@ -1,7 +1,7 @@
 # Estado del proyecto y traspaso
 
 Documento de continuidad. Se escribe para que otra sesión pueda seguir sin
-reconstruir el contexto. **Última actualización: 2026-10-29.**
+reconstruir el contexto. **Última actualización: 2026-12-04.**
 
 ## Modo de trabajo
 
@@ -26,7 +26,7 @@ tras CDN, más un bot de Telegram.
 | Web | https://storage.googleapis.com/cercanias-madrid-rt-web/index.html |
 | Bot | `@Cercanias_Madrid_RT_Bot` · canal `@cercanias_madrid_rt` |
 | API | `https://cercanias-api-549278575802.europe-southwest1.run.app` |
-| Ingesta | Cloud Run job `cercanias-ingesta`, cada minuto |
+| Ingesta | Cloud Run job `cercanias-ingesta`, cada 3 minutos (`*/3`, Scheduler `cercanias-tick`) |
 | Horarios | Cloud Run job `cercanias-horarios`, cada noche a las 05:17 (Madrid) |
 | Proyecto | `cercanias-en-hora` (GCP) · buckets `…-web` (público) y `…-privado` |
 
@@ -70,7 +70,58 @@ Todo esto está **medido**, no supuesto. Cada uno costó una avería o una revis
   cada enlace, no a una mediana de población. Un aviso que no aporta enseña a
   ignorar los que sí.
 
-## Despliegue actual (2026-10-29, RB-015 / PR #18)
+## Despliegue actual (2026-12-04, RB-002 / PR #31)
+
+Con el OK de Juan (4/12, 20:04 Madrid): PR #31 («fix(ingesta): un timeout de
+vehicle_positions conserva el último bueno (RB-002)», head `041e064`) mergeado
+como `50bf0d6` (07:59 Madrid), con merge commit como los PR anteriores. CI en
+`main` verde. `cercanias-ingesta` reconstruido desde un `git archive` limpio de
+`50bf0d63bead9e7400028e1e16d13f0366dde9c1` con
+`gcloud run jobs deploy cercanias-ingesta --source . --region europe-southwest1
+--project cercanias-en-hora`, **sin** banderas de configuración (listo a las
+20:07:41 Madrid, generación 28). Diff del `describe` antes/después: sólo la
+imagen y metadatos (generación, `lastUpdatedTime`); env idéntico
+(`PREDICCION_ROUTES=C1,C5`, `ARCHIVAR_CANCELACIONES=1`, `ARCHIVAR_AVISOS=1`,
+`ARCHIVE_ENABLED=1`, buckets, núcleo `10`, chat y secreto de Telegram), SA,
+recursos (1 CPU, 512Mi, timeout 300 s, `maxRetries` 1) y Scheduler
+`cercanias-tick` iguales (`*/3 * * * *`, `Europe/Madrid`, ENABLED). API, web,
+`cercanias-horarios` y `cercanias-telegram-ops` sin cambios.
+
+Este documento no se había actualizado desde el 29/10 (PR #18, generación 20).
+La imagen que estaba en producción justo antes de este despliegue era la
+generación 27, `…@sha256:0157a16d…a6f4` (última actualización 23/11, 09:31
+Madrid, coherente con el despliegue de PR #28). El rollback apunta a esa
+imagen, no a la de PR #18.
+
+| Pieza | Ahora | Rollback |
+|---|---|---|
+| Job `cercanias-ingesta` | `cercanias-ingesta@sha256:86fbb07a…cb58e36d` (PR #31, `50bf0d6`), `PREDICCION_ROUTES=C1,C5`, `ARCHIVAR_CANCELACIONES=1`, `ARCHIVAR_AVISOS=1` | `gcloud run jobs update cercanias-ingesta --region europe-southwest1 --project cercanias-en-hora --image europe-southwest1-docker.pkg.dev/cercanias-en-hora/cloud-run-source-deploy/cercanias-ingesta@sha256:0157a16d60b7e58db57f0eeabfac4fbcdfe0dcfb36302c1421d023b957b7a6f4` (generación 27) |
+
+Ingesta: `europe-southwest1-docker.pkg.dev/cercanias-en-hora/cloud-run-source-deploy/cercanias-ingesta@sha256:86fbb07a3eadd693a4bc87367791b46aa2bcb5e247b2f64c558a9fb6cb58e36d`.
+
+**Cambio (RB-002):** si Renfe tarda de más en `vehicle_positions`, la pasada ya
+no fabrica un payload sin cabecera (eso hacía saltar `ValueError:
+header.timestamp ausente` y salir con 1, sin llegar al último bueno). Un
+reintento (1 s) ante timeout; si sigue fallando se conserva el último bueno,
+el snapshot apunta `stale_since` y `feed_fetch_error`, y sólo se marca
+`degraded` al superar 240 s. `boards.json` → `health.vehicle_positions_fetch_failed`
+y `health.vehicle_positions_age_seconds` aparecen **sólo si falló** la
+descarga. Exit 0 con último bueno. Runbook: `docs/runbooks/RB-002-stale-snapshot.md`.
+
+Verificación (4/12, Madrid): las tres ejecuciones de la generación 28 en el Scheduler
+(`cercanias-ingesta-4tszx` 20:09:01–20:10:06, `…-9wqdl`
+20:12:01–20:12:58, `…-bgwwn` 20:15:02–20:15:56) OK, ~53 s, imagen nueva, exit 0.
+Tres pasadas `salud=ok` en cada una, sin ninguna línea `severity>=ERROR` ni
+`alert=vehicle_positions_*`. Tras la tercera, snapshot y `boards.json` de
+20:15:50 (<60 s), sin `degraded` ni `stale_since`, toda la salud `ok`
+(`delay_coverage` 108/108, `feed_freshness` 0.0 s). `boards.json`: 95
+estaciones, 1091 salidas, `schedule_days_left = 29`,
+`departures_contradicting_live = 0`. Predicción C1/C5 `health.prediction.status
+= ok`, artefacto `2026-11-29-8f5b9546`, 179 salidas con «previsto» (15 en C1,
+164 en C5). Los campos `vehicle_positions_*` no estaban (correcto: no falló la
+descarga).
+
+## Despliegue de 2026-10-29 (RB-015 / PR #18)
 
 Con el OK de Juan (29/10): PR #18 («fix(health): delay_coverage excluye viajes
 suprimidos (RB-015)», commit `3009d3c`) mergeado como `8964b0c` (18:21:50
