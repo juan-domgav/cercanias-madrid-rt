@@ -111,6 +111,9 @@ class FeedHealthInput:
     #: Cuántos de esos suprimidos traen aun así ``delay`` (y por tanto están en
     #: ``trip_updates_with_delay``): se restan también del numerador.
     trip_updates_cancelled_with_delay: int = 0
+    #: Cuántos retrasos se derivaron de ``arrival.time``/``departure.time``
+    #: frente al horario estático (cuando Renfe omite ``delay``).
+    trip_updates_derived_delay: int = 0
 
 
 @dataclass(frozen=True)
@@ -242,9 +245,15 @@ def _delay_coverage_invariant(data: FeedHealthInput) -> Invariant:
     ``nucleo_filter_yield``.
     """
     cancelados = max(data.trip_updates_cancelled, 0)
+    derivados = max(data.trip_updates_derived_delay, 0)
     denominator = max(data.trip_updates_total - cancelados, 0)
     numerator = max(data.trip_updates_with_delay - max(data.trip_updates_cancelled_with_delay, 0), 0)
-    suffix = f" ({cancelados} suprimidos excluidos)" if cancelados else ""
+    notes: list[str] = []
+    if cancelados:
+        notes.append(f"{cancelados} suprimidos excluidos")
+    if derivados:
+        notes.append(f"{derivados} derivados de horario")
+    suffix = f" ({', '.join(notes)})" if notes else ""
     invariant = _rate_invariant(
         name="delay_coverage",
         observed=(numerator, denominator),
@@ -252,7 +261,7 @@ def _delay_coverage_invariant(data: FeedHealthInput) -> Invariant:
         what=f"tripUpdate con retraso publicado{suffix}",
         hint="sin esto el producto no puede responder a su pregunta central",
     )
-    return replace(invariant, metrics={"n_cancelados": cancelados})
+    return replace(invariant, metrics={"n_cancelados": cancelados, "n_derivados": derivados})
 
 
 def _rate_invariant(
