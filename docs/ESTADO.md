@@ -1,7 +1,7 @@
 # Estado del proyecto y traspaso
 
 Documento de continuidad. Se escribe para que otra sesión pueda seguir sin
-reconstruir el contexto. **Última actualización: 2026-12-04.**
+reconstruir el contexto. **Última actualización: 2026-12-20.**
 
 ## Modo de trabajo
 
@@ -70,7 +70,44 @@ Todo esto está **medido**, no supuesto. Cada uno costó una avería o una revis
   cada enlace, no a una mediana de población. Un aviso que no aporta enseña a
   ignorar los que sí.
 
-## Despliegue actual (2026-12-04, RB-002 / PR #31)
+## Despliegue actual (2026-12-20, RB-022 / PR #33)
+
+Con el OK de Juan (20/12, 20:41 Madrid): PR #33 («fix(trip_updates): derive
+delay from arrival/departure.time when Renfe omits delay», head `2cf57a7`)
+mergeado como `7890fb6` (20:42 Madrid), con merge commit. CI en verde.
+`cercanias-ingesta` reconstruido desde un `git archive` limpio de
+`7890fb610ba97e010344223eb0495d8fdfaf2650` con `gcloud run jobs deploy
+cercanias-ingesta --source . --region europe-southwest1 --project
+cercanias-en-hora`, **sin** banderas de configuración (listo a las 20:44:44
+Madrid, generación 29). Diff del `describe` antes/después: sólo la imagen y
+metadatos (generación, `lastUpdatedTime`, `resourceVersion`, operación); env,
+secretos, SA, recursos y Scheduler `cercanias-tick` idénticos. API, web,
+`cercanias-horarios` y `cercanias-telegram-ops` sin cambios.
+
+| Pieza | Ahora | Rollback |
+|---|---|---|
+| Job `cercanias-ingesta` | `cercanias-ingesta@sha256:681209e6…4726ad74f67d94` (PR #33, `7890fb6`, gen 29), `PREDICCION_ROUTES=C1,C5`, `ARCHIVAR_CANCELACIONES=1`, `ARCHIVAR_AVISOS=1` | `gcloud run jobs update cercanias-ingesta --region europe-southwest1 --project cercanias-en-hora --image europe-southwest1-docker.pkg.dev/cercanias-en-hora/cloud-run-source-deploy/cercanias-ingesta@sha256:86fbb07a3eadd693a4bc87367791b46aa2bcb5e247b2f64c558a9fb6cb58e36d` (generación 28) |
+
+Ingesta: `europe-southwest1-docker.pkg.dev/cercanias-en-hora/cloud-run-source-deploy/cercanias-ingesta@sha256:681209e6a82eec2b0b1267774a2994b3d208d09ea7be4094a04726ad74f67d94`.
+
+**Cambio (RB-022):** cuando Renfe omite `delay` en `trip_updates.json` y sólo
+publica marcas absolutas `stopTimeUpdate.{arrival,departure}.time`, el parser
+deriva el retraso comparando contra `horarios/<servicio>.json` (con caché
+perezosa por tick: cero lecturas extra si Renfe vuelve a enviar `delay`). Un
+`delay` explícito mantiene siempre prioridad. `health.delay_coverage` añade la
+métrica aditiva `n_derivados`. Runbook: `docs/runbooks/RB-022-delay-derived-from-time.md`.
+
+Verificación (20/12, Madrid): primera ejecución programada de la generación 29
+(`cercanias-ingesta-rkc9f`, 20:45:02–20:46:03) `EXECUTION_SUCCEEDED`, 3/3
+pasadas `salud=ok` (`126/126`, `127/127`, `126/126` retrasos, 3 archivadas).
+`snapshot.json` de las 20:45:59 sin `degraded` ni `stale_since`, toda la salud
+`ok`, `delay_coverage = 126/126 (100.0%)` con `n_derivados = 126` (min -240 s,
+mediana 0 s, p95 +720 s, max +1020 s). `boards.json`: 92 estaciones, 907
+salidas, 468 con `delay_source = live` (403 con retraso distinto de 0),
+`departures_contradicting_live = 0`, `prediction.status = ok` (122 salidas
+previstas en C1/C5). API `/health`: `{"ok":true,"trains":126,"service":"1053D"}`.
+
+## Despliegue de 2026-12-04 (RB-002 / PR #31)
 
 Con el OK de Juan (4/12, 20:04 Madrid): PR #31 («fix(ingesta): un timeout de
 vehicle_positions conserva el último bueno (RB-002)», head `041e064`) mergeado
