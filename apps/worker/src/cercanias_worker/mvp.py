@@ -35,6 +35,7 @@ from cercanias_connectors_renfe.gtfs_rt_client import (
     normalize_feed_payload,
 )
 from cercanias_connectors_renfe.trip_updates import (
+    ScheduledTimeLookup,
     TripUpdatesFetchError,
     fetch_trip_updates_payload,
     parse_trip_updates,
@@ -142,6 +143,8 @@ def run_cycle(
     config: WorkerConfig,
     store: SnapshotStore,
     state: InMemoryCurrentStateRepository,
+    *,
+    scheduled_time_lookup: ScheduledTimeLookup | None = None,
 ) -> CycleResult:
     nucleo_filter = build_nucleo_filter(config.renfe_nucleo_codes)
     prefixes = tuple(config.renfe_nucleo_codes)
@@ -182,7 +185,12 @@ def run_cycle(
     trip_updates_ok = True
     try:
         tu_payload = fetch_trip_updates_payload()
-        delays = parse_trip_updates(tu_payload, nucleo_prefixes=prefixes)
+        delays = parse_trip_updates(
+            tu_payload,
+            nucleo_prefixes=prefixes,
+            scheduled_time_lookup=scheduled_time_lookup,
+            reference_time=now,
+        )
     except TripUpdatesFetchError as exc:
         print(f"  ERROR retrasos: {exc}", file=sys.stderr)
         delays = parse_trip_updates({"entity": []}, nucleo_prefixes=prefixes)
@@ -201,6 +209,7 @@ def run_cycle(
             # Los suprimidos no publican retraso: fuera de la cobertura (RB-015).
             trip_updates_cancelled=len(delays.cancelled_trips),
             trip_updates_cancelled_with_delay=delays.cancelled_with_delay,
+            trip_updates_derived_delay=delays.derived_delays,
         )
     )
 

@@ -222,3 +222,19 @@ def test_otros_invariantes_no_llevan_metricas() -> None:
     report = evaluate_feed_health(_input())
     otros = [i for i in report.invariants if i.name != "delay_coverage"]
     assert all(dict(i.metrics) == {} for i in otros)
+
+
+def test_delay_coverage_registra_retrasos_derivados_de_horario() -> None:
+    inv = _cobertura(
+        _input(
+            trip_updates_total=100,
+            trip_updates_with_delay=95,
+            trip_updates_cancelled=5,
+            trip_updates_derived_delay=95,
+        )
+    )
+    assert inv.severity is Severity.OK
+    assert "95/95" in inv.detail
+    assert "5 suprimidos excluidos" in inv.detail
+    assert "95 derivados de horario" in inv.detail
+    assert inv.metrics == {"n_cancelados": 5, "n_derivados": 95}

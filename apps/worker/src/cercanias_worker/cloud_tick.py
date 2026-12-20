@@ -39,6 +39,7 @@ from cercanias_connectors_renfe.alerts import (
     fetch_alerts_payload,
     parse_madrid_alerts,
 )
+from cercanias_connectors_renfe.trip_updates import ScheduledTimeLookup
 from cercanias_domain.board_status import contradicts_live, departure_status
 from cercanias_domain.departures import (
     PUBLISH_WINDOW_MINUTES as DEFAULT_PUBLISH_WINDOW_MINUTES,
@@ -448,6 +449,41 @@ def _load_day_schedule(publisher: Any, service: str) -> dict[str, list[Scheduled
         ]
         for stop_id, paradas in estaciones.items()
     }
+
+
+def _build_schedule_time_lookup(publisher: Any) -> ScheduledTimeLookup:
+    """Consulta cacheada ``(trip_id, stop_id) -> HH:MM:SS`` para derivar retrasos.
+
+    Solo lee ``horarios/<servicio>.json`` la primera vez que hace falta derivar
+    un retraso de ese día de servicio; si Renfe publica ``delay`` explícito no
+    hace ninguna lectura extra al bucket.
+    """
+    cache: dict[str, dict[tuple[str, str], str]] = {}
+
+    def lookup(trip_id: str, stop_id: str) -> str | None:
+        if not trip_id or trip_id.startswith(SPECIAL_TRIP_PREFIX) or len(trip_id) < SERVICE_INDEX_END + 1:
+            return None
+        service = trip_id[: SERVICE_INDEX_END + 1]
+        if service not in cache:
+            try:
+                dia = _load_day_schedule(publisher, service)
+            except Exception as exc:
+                _log(
+                    "WARNING",
+                    f"no se pudo cargar horario {service} para derivar retrasos",
+                    service=service,
+                    error=repr(exc),
+                )
+                cache[service] = {}
+            else:
+                cache[service] = {
+                    (parada.trip_id, sid): parada.time_hhmmss
+                    for sid, paradas in dia.items()
+                    for parada in paradas
+                }
+        return cache[service].get((trip_id, stop_id))
+
+    return lookup
 
 
 def _snapshot_is_fresh(snapshot: dict[str, Any], ahora: datetime) -> bool:
@@ -1130,12 +1166,16 @@ def _run_passes(
     store: _MemoryStore,
     state: InMemoryCurrentStateRepository,
     estado: Any,
+    *,
+    scheduled_time_lookup: ScheduledTimeLookup | None = None,
 ) -> tuple[CycleResult | None, int]:
     """Las pasadas de la invocacion; devuelve la ultima y cuantas se archivaron."""
     ultimo = None
     archivadas = 0
     for i in range(1, PASSES_PER_INVOCATION + 1):
-        ultimo = run_cycle(config, store, state)
+        ultimo = run_cycle(
+            config, store, state, scheduled_time_lookup=scheduled_time_lookup
+        )
         print(
             f"pasada {i}/{PASSES_PER_INVOCATION}: trenes={ultimo.madrid_vehicles} "
             f"retrasos={ultimo.madrid_delays} rumbos={ultimo.with_bearing} "
@@ -1177,7 +1217,10 @@ def main() -> int:
               f"({len(previo.get('vehicles', []))} trenes)")
     store = _MemoryStore(previous_good=previo)
 
-    ultimo, archivadas = _run_passes(config, store, state, estado)
+    schedule_lookup = _build_schedule_time_lookup(publisher)
+    ultimo, archivadas = _run_passes(
+        config, store, state, estado, scheduled_time_lookup=schedule_lookup
+    )
 
     if ultimo is None or store.latest is None:
         print("ninguna pasada produjo snapshot", file=sys.stderr)
